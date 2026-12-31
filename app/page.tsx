@@ -16,13 +16,13 @@ interface FilterPreset {
 }
 
 const DEFAULT_FILTERS: FilterPreset[] = [
-  { id: "pro-hd", name: "Ultra Crisp", sharpness: 0.85, brightness: 1.04, contrast: 1.14, saturation: 1.02, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
-  { id: "hd-clean", name: "HD Clean", sharpness: 0.50, brightness: 1.02, contrast: 1.08, saturation: 1.0, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
-  { id: "natural", name: "Natural", sharpness: 0.0, brightness: 1.0, contrast: 1.0, saturation: 1.0, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
-  { id: "vivid", name: "Vivid Pop", sharpness: 0.60, brightness: 1.04, contrast: 1.15, saturation: 1.22, warmth: 0.02, tint: 0.0, vignette: 0.05, isCustom: false },
-  { id: "golden", name: "Golden Glow", sharpness: 0.50, brightness: 1.05, contrast: 1.10, saturation: 1.08, warmth: 0.08, tint: 0.01, vignette: 0.12, isCustom: false },
-  { id: "cinema", name: "Cool Cinema", sharpness: 0.65, brightness: 0.99, contrast: 1.20, saturation: 0.92, warmth: -0.10, tint: 0.02, vignette: 0.18, isCustom: false },
-  { id: "noir", name: "Noir B&W", sharpness: 0.75, brightness: 1.04, contrast: 1.32, saturation: 0.0, warmth: 0.0, tint: 0.0, vignette: 0.25, isCustom: false },
+  { id: "pro-hd", name: "Ultra Crisp", sharpness: 0.90, brightness: 1.04, contrast: 1.14, saturation: 0.96, warmth: -0.05, tint: 0.04, vignette: 0.0, isCustom: false },
+  { id: "hd-clean", name: "HD Clean", sharpness: 0.55, brightness: 1.03, contrast: 1.09, saturation: 0.98, warmth: -0.04, tint: 0.03, vignette: 0.0, isCustom: false },
+  { id: "natural", name: "True Natural", sharpness: 0.15, brightness: 1.0, contrast: 1.02, saturation: 0.98, warmth: -0.03, tint: 0.02, vignette: 0.0, isCustom: false },
+  { id: "vivid", name: "Vivid Pop", sharpness: 0.65, brightness: 1.04, contrast: 1.16, saturation: 1.18, warmth: -0.02, tint: 0.02, vignette: 0.04, isCustom: false },
+  { id: "golden", name: "Golden Glow", sharpness: 0.50, brightness: 1.05, contrast: 1.10, saturation: 1.04, warmth: 0.05, tint: 0.02, vignette: 0.12, isCustom: false },
+  { id: "cinema", name: "Cool Cinema", sharpness: 0.70, brightness: 1.0, contrast: 1.20, saturation: 0.90, warmth: -0.10, tint: 0.04, vignette: 0.16, isCustom: false },
+  { id: "noir", name: "Noir B&W", sharpness: 0.80, brightness: 1.05, contrast: 1.32, saturation: 0.0, warmth: 0.0, tint: 0.0, vignette: 0.22, isCustom: false },
 ];
 
 const VERTEX_SHADER = `
@@ -35,6 +35,7 @@ const VERTEX_SHADER = `
   }
 `;
 
+// Includes Auto White-Balance / Red-Cast Neutralizer + Multi-Radius Sharpness
 const FRAGMENT_SHADER = `
   precision highp float;
   uniform sampler2D u_image;
@@ -48,6 +49,7 @@ const FRAGMENT_SHADER = `
   uniform float u_vignette;
   uniform float u_zoom;
   uniform float u_mirror;
+  uniform float u_decast;
   varying vec2 v_texCoord;
 
   void main() {
@@ -61,7 +63,7 @@ const FRAGMENT_SHADER = `
     vec2 dx = vec2(u_texelSize.x, 0.0);
     vec2 dy = vec2(0.0, u_texelSize.y);
 
-    // 8-neighbor fine edge sampling
+    // 8-neighbor fine detail sampling
     vec3 n  = texture2D(u_image, uv - dy).rgb;
     vec3 s  = texture2D(u_image, uv + dy).rgb;
     vec3 e  = texture2D(u_image, uv + dx).rgb;
@@ -71,7 +73,7 @@ const FRAGMENT_SHADER = `
     vec3 se = texture2D(u_image, uv + dx + dy).rgb;
     vec3 sw = texture2D(u_image, uv - dx + dy).rgb;
 
-    // Wide radius sampling for de-hazing & local clarity
+    // Wide radius sampling for de-hazing
     vec3 n2 = texture2D(u_image, uv - dy * 2.5).rgb;
     vec3 s2 = texture2D(u_image, uv + dy * 2.5).rgb;
     vec3 e2 = texture2D(u_image, uv + dx * 2.5).rgb;
@@ -83,23 +85,31 @@ const FRAGMENT_SHADER = `
     vec3 fineDetail = center - fineBlur;
     vec3 clarityDetail = center - wideBlur;
 
-    // Apply crisp edge sharpening + local micro-contrast directly in RGB (no chroma bleed)
-    vec3 color = center + fineDetail * (u_sharpness * 1.55) + clarityDetail * (u_sharpness * 0.45);
+    // 1. Apply crisp edge sharpening
+    vec3 color = center + fineDetail * (u_sharpness * 1.65) + clarityDetail * (u_sharpness * 0.50);
 
-    // Brightness & Contrast
+    // 2. Neutralize Android/Infinix Pink-Red Sensor Cast
+    if (u_decast > 0.5) {
+      float redExcess = max(0.0, color.r - max(color.g, color.b));
+      color.r -= redExcess * 0.34;
+      color.g += redExcess * 0.14;
+      color.b += redExcess * 0.16;
+    }
+
+    // 3. Brightness & Contrast
     color = color * u_brightness;
     color = (color - 0.5) * u_contrast + 0.5;
 
-    // Gentle, natural Warmth & Tint
+    // 4. Warmth & Green/Magenta Tint Balance
     color.r += u_warmth;
     color.b -= u_warmth;
     color.g += u_tint;
 
-    // Saturation
+    // 5. Saturation
     float luma = dot(color, vec3(0.299, 0.587, 0.114));
     color = mix(vec3(luma), color, u_saturation);
 
-    // Vignette
+    // 6. Vignette
     float dist = distance(v_texCoord, vec2(0.5, 0.5));
     color *= smoothstep(0.85, 0.85 - (u_vignette * 0.65 + 0.01), dist);
 
@@ -126,6 +136,7 @@ export default function NaCamApp() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [noiseCancel, setNoiseCancel] = useState(true);
+  const [decastOn, setDecastOn] = useState(true);
   const [torchOn, setTorchOn] = useState(false);
   const [hasTorch, setHasTorch] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -139,17 +150,17 @@ export default function NaCamApp() {
   const [showStudio, setShowStudio] = useState(false);
   const [customName, setCustomName] = useState("");
   const [draft, setDraft] = useState<Omit<FilterPreset, "id" | "name">>({
-    sharpness: 0.85,
+    sharpness: 0.90,
     brightness: 1.04,
     contrast: 1.14,
-    saturation: 1.02,
-    warmth: 0.0,
-    tint: 0.0,
+    saturation: 0.96,
+    warmth: -0.05,
+    tint: 0.04,
     vignette: 0.0,
   });
 
   const [dirHandle, setDirHandle] = useState<any>(null);
-  const [folderLabel, setFolderLabel] = useState<string>("Default Downloads");
+  const [folderLabel, setFolderLabel] = useState<string>("Downloads");
   const [showStorageHelp, setShowStorageHelp] = useState(false);
 
   const activeFilter = filters.find((f) => f.id === activeFilterId) || filters[0];
@@ -191,7 +202,7 @@ export default function NaCamApp() {
         videoRef.current.srcObject = null;
       }
 
-      await new Promise((r) => setTimeout(r, 180));
+      await new Promise((r) => setTimeout(r, 200));
 
       const audioConstraints = {
         noiseSuppression: noiseCancel,
@@ -247,7 +258,7 @@ export default function NaCamApp() {
 
       if (!acquiredStream) {
         setIsSwitchingCam(false);
-        showToast("Could not switch camera. Please check permissions.");
+        showToast("Could not switch camera. Check permissions.");
         return;
       }
 
@@ -469,6 +480,7 @@ export default function NaCamApp() {
         gl.uniform1f(gl.getUniformLocation(program, "u_vignette"), f.vignette);
         gl.uniform1f(gl.getUniformLocation(program, "u_zoom"), hwZoomRange ? 1.0 : zoom);
         gl.uniform1f(gl.getUniformLocation(program, "u_mirror"), facingMode === "user" ? 1.0 : 0.0);
+        gl.uniform1f(gl.getUniformLocation(program, "u_decast"), decastOn ? 1.0 : 0.0);
 
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
@@ -479,7 +491,7 @@ export default function NaCamApp() {
     return () => {
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [activeFilter, showStudio, draft, zoom, hwZoomRange, facingMode]);
+  }, [activeFilter, showStudio, draft, zoom, hwZoomRange, facingMode, decastOn]);
 
   const saveMediaFile = async (blob: Blob, filename: string) => {
     if (dirHandle) {
@@ -493,7 +505,7 @@ export default function NaCamApp() {
       } catch {
         showToast("Folder permission expired—saving to Downloads");
         setDirHandle(null);
-        setFolderLabel("Default Downloads");
+        setFolderLabel("Downloads");
       }
     }
 
@@ -611,43 +623,52 @@ export default function NaCamApp() {
   };
 
   return (
-    <main className="relative flex flex-col justify-between min-h-screen bg-black text-white select-none overflow-hidden">
+    <main className="relative flex flex-col justify-between h-[100dvh] bg-black text-white select-none overflow-hidden">
       <video ref={videoRef} autoPlay playsInline muted className="hidden" />
 
-      {/* Top Controls (Always visible above viewfinder) */}
-      <header className="relative z-30 flex items-center justify-between px-3 pt-3 pb-2 bg-black border-b border-zinc-900">
-        <div className="flex items-center gap-1.5">
+      {/* Top Controls (Fixed inside 100dvh viewport) */}
+      <header className="shrink-0 z-30 flex items-center justify-between gap-1 px-2.5 py-2 bg-zinc-950 border-b border-zinc-900">
+        <div className="flex items-center gap-1">
           <button
             onClick={() => setNoiseCancel(!noiseCancel)}
-            className={`px-2.5 py-1.5 rounded-full text-xs font-semibold transition ${
+            className={`px-2 py-1 rounded-full text-[11px] font-semibold transition ${
               noiseCancel ? "bg-emerald-600 text-white" : "bg-zinc-800 text-zinc-300"
             }`}
           >
-            {noiseCancel ? "Mic Clean ON" : "Mic Raw"}
+            {noiseCancel ? "Mic ON" : "Mic Raw"}
+          </button>
+
+          <button
+            onClick={() => setDecastOn(!decastOn)}
+            className={`px-2 py-1 rounded-full text-[11px] font-semibold transition ${
+              decastOn ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-300"
+            }`}
+          >
+            {decastOn ? "TrueTone ON" : "Raw Tint"}
           </button>
 
           {hasTorch && (
             <button
               onClick={handleToggleTorch}
-              className={`px-2.5 py-1.5 rounded-full text-xs font-semibold transition ${
+              className={`px-2 py-1 rounded-full text-[11px] font-semibold transition ${
                 torchOn ? "bg-amber-500 text-black" : "bg-zinc-800 text-zinc-300"
               }`}
             >
-              {torchOn ? "Flash ON" : "Flash"}
+              {torchOn ? "Flash" : "Flash"}
             </button>
           )}
         </div>
 
         {isRecording ? (
-          <div className="px-3 py-1 rounded-full bg-red-600/90 text-xs font-bold tracking-wider animate-pulse">
+          <div className="px-2.5 py-1 rounded-full bg-red-600 text-[11px] font-bold tracking-wider animate-pulse">
             REC {formatTime(recordSeconds)}
           </div>
         ) : (
           <button
             onClick={handleChooseStorage}
-            className="px-2.5 py-1.5 rounded-full bg-zinc-800 border border-zinc-700 text-xs text-zinc-200 max-w-[130px] truncate"
+            className="px-2 py-1 rounded-full bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-200 max-w-[95px] truncate"
           >
-            Save: {folderLabel}
+            {folderLabel}
           </button>
         )}
 
@@ -666,7 +687,7 @@ export default function NaCamApp() {
             }
             setShowStudio(!showStudio);
           }}
-          className={`px-2.5 py-1.5 rounded-full text-xs font-semibold transition ${
+          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
             showStudio ? "bg-blue-600 text-white" : "bg-zinc-800 text-zinc-200"
           }`}
         >
@@ -677,19 +698,19 @@ export default function NaCamApp() {
       {/* Live WebGL Viewfinder */}
       <div
         onClick={handleTapFocus}
-        className="relative flex-1 flex items-center justify-center overflow-hidden mx-2 my-1 rounded-2xl bg-zinc-950"
+        className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden mx-2 my-1 rounded-2xl bg-zinc-950"
       >
         <canvas ref={canvasRef} className="w-full h-full object-cover" />
         {flashEffect && <div className="absolute inset-0 bg-white/85 pointer-events-none" />}
 
         {camResolution && (
-          <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/65 text-[10px] text-zinc-200 font-mono">
+          <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/65 text-[10px] text-zinc-200 font-mono">
             {facingMode === "user" ? "FRONT" : "BACK"} • {camResolution}
           </div>
         )}
 
         {toastMsg && (
-          <div className="absolute top-9 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-black/85 border border-zinc-700 text-xs text-white shadow-lg whitespace-nowrap z-30">
+          <div className="absolute top-8 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/85 border border-zinc-700 text-xs text-white shadow-lg whitespace-nowrap z-30">
             {toastMsg}
           </div>
         )}
@@ -697,7 +718,7 @@ export default function NaCamApp() {
         {/* Zoom Slider */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-black/65 backdrop-blur-sm px-3 py-1 rounded-full border border-white/10"
+          className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-black/65 backdrop-blur-sm px-3 py-1 rounded-full border border-white/10"
         >
           <span className="text-[11px] font-mono text-zinc-300">{zoom.toFixed(1)}x</span>
           <input
@@ -714,7 +735,7 @@ export default function NaCamApp() {
 
       {/* Custom Filter Creator Studio Panel */}
       {showStudio && (
-        <section className="z-30 mx-2 mt-1 p-3 rounded-2xl bg-zinc-900 border border-zinc-800 text-xs space-y-2">
+        <section className="shrink-0 z-30 mx-2 mt-1 p-3 rounded-2xl bg-zinc-900 border border-zinc-800 text-xs space-y-2">
           <div className="flex items-center justify-between">
             <span className="font-bold text-sm text-white">Filter Creator Studio</span>
             {activeFilter.isCustom && (
@@ -781,7 +802,7 @@ export default function NaCamApp() {
             </label>
 
             <label className="flex flex-col">
-              <span className="text-zinc-400">Warmth ({Math.round(draft.warmth * 100)})</span>
+              <span className="text-zinc-400">Cool / Warm ({Math.round(draft.warmth * 100)})</span>
               <input
                 type="range"
                 min="-0.20"
@@ -789,20 +810,20 @@ export default function NaCamApp() {
                 step="0.01"
                 value={draft.warmth}
                 onChange={(e) => setDraft({ ...draft, warmth: parseFloat(e.target.value) })}
-                className="accent-amber-500"
+                className="accent-sky-500"
               />
             </label>
 
             <label className="flex flex-col">
-              <span className="text-zinc-400">Vignette ({Math.round(draft.vignette * 100)}%)</span>
+              <span className="text-zinc-400">Green / Pink Tint ({Math.round(draft.tint * 100)})</span>
               <input
                 type="range"
-                min="0"
-                max="0.8"
-                step="0.05"
-                value={draft.vignette}
-                onChange={(e) => setDraft({ ...draft, vignette: parseFloat(e.target.value) })}
-                className="accent-blue-500"
+                min="-0.15"
+                max="0.15"
+                step="0.01"
+                value={draft.tint}
+                onChange={(e) => setDraft({ ...draft, tint: parseFloat(e.target.value) })}
+                className="accent-emerald-500"
               />
             </label>
           </div>
@@ -826,7 +847,7 @@ export default function NaCamApp() {
       )}
 
       {/* Horizontal Filter Bar */}
-      <div className="z-20 flex gap-2 overflow-x-auto px-3 pt-2 pb-1 no-scrollbar">
+      <div className="shrink-0 z-20 flex gap-2 overflow-x-auto px-3 pt-1.5 pb-1 no-scrollbar">
         {filters.map((f) => {
           const selected = f.id === activeFilterId && !showStudio;
           return (
@@ -849,7 +870,7 @@ export default function NaCamApp() {
       </div>
 
       {/* Bottom Shutter Controls */}
-      <footer className="z-20 flex items-center justify-around px-4 py-3 bg-black">
+      <footer className="shrink-0 z-20 flex items-center justify-around px-4 py-3 bg-black">
         <button
           type="button"
           disabled={isSwitchingCam || isRecording}
