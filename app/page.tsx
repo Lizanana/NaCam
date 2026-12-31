@@ -15,77 +15,17 @@ interface FilterPreset {
   isCustom?: boolean;
 }
 
-const DEFAULT_PRESETS: FilterPreset[] = [
-  {
-    id: "hd-clean",
-    name: "HD Clean",
-    sharpness: 0.45,
-    brightness: 1.05,
-    contrast: 1.12,
-    saturation: 1.08,
-    warmth: 0.0,
-    tint: 0.0,
-    vignette: 0.0,
-  },
-  {
-    id: "natural",
-    name: "Natural",
-    sharpness: 0.0,
-    brightness: 1.0,
-    contrast: 1.0,
-    saturation: 1.0,
-    warmth: 0.0,
-    tint: 0.0,
-    vignette: 0.0,
-  },
-  {
-    id: "vivid-pop",
-    name: "Vivid Pop",
-    sharpness: 0.55,
-    brightness: 1.08,
-    contrast: 1.2,
-    saturation: 1.32,
-    warmth: 0.06,
-    tint: 0.0,
-    vignette: 0.12,
-  },
-  {
-    id: "golden-glow",
-    name: "Golden Glow",
-    sharpness: 0.35,
-    brightness: 1.07,
-    contrast: 1.1,
-    saturation: 1.18,
-    warmth: 0.22,
-    tint: 0.04,
-    vignette: 0.18,
-  },
-  {
-    id: "cool-cinema",
-    name: "Cool Cinema",
-    sharpness: 0.5,
-    brightness: 1.02,
-    contrast: 1.24,
-    saturation: 0.92,
-    warmth: -0.2,
-    tint: 0.05,
-    vignette: 0.25,
-  },
-  {
-    id: "noir-bw",
-    name: "Noir B&W",
-    sharpness: 0.65,
-    brightness: 1.06,
-    contrast: 1.35,
-    saturation: 0.0,
-    warmth: 0.0,
-    tint: 0.0,
-    vignette: 0.3,
-  },
+const DEFAULT_FILTERS: FilterPreset[] = [
+  { id: "pro-hd", name: "Ultra Crisp", sharpness: 0.75, brightness: 1.05, contrast: 1.15, saturation: 1.08, warmth: 0.02, tint: 0.0, vignette: 0.0, isCustom: false },
+  { id: "hd-clean", name: "HD Clean", sharpness: 0.45, brightness: 1.03, contrast: 1.10, saturation: 1.05, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
+  { id: "natural", name: "Natural", sharpness: 0.0, brightness: 1.0, contrast: 1.0, saturation: 1.0, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
+  { id: "vivid", name: "Vivid Pop", sharpness: 0.55, brightness: 1.05, contrast: 1.18, saturation: 1.32, warmth: 0.04, tint: 0.0, vignette: 0.05, isCustom: false },
+  { id: "golden", name: "Golden Glow", sharpness: 0.45, brightness: 1.06, contrast: 1.12, saturation: 1.14, warmth: 0.16, tint: 0.02, vignette: 0.15, isCustom: false },
+  { id: "cinema", name: "Cool Cinema", sharpness: 0.60, brightness: 0.98, contrast: 1.22, saturation: 0.92, warmth: -0.14, tint: 0.04, vignette: 0.22, isCustom: false },
+  { id: "noir", name: "Noir B&W", sharpness: 0.70, brightness: 1.04, contrast: 1.35, saturation: 0.0, warmth: 0.0, tint: 0.0, vignette: 0.28, isCustom: false },
 ];
 
-// Vertex Shader for full-screen quad
-const VERTEX_SHADER_SRC = `
+const VERTEX_SHADER = `
   attribute vec2 a_position;
   attribute vec2 a_texCoord;
   varying vec2 v_texCoord;
@@ -95,11 +35,11 @@ const VERTEX_SHADER_SRC = `
   }
 `;
 
-// Fragment Shader: Edge Sharpening + Brightness, Contrast, Saturation, Warmth, Tint & Vignette
-const FRAGMENT_SHADER_SRC = `
-  precision mediump float;
+// Multi-radius unsharp mask + local clarity micro-contrast + chroma denoise
+const FRAGMENT_SHADER = `
+  precision highp float;
   uniform sampler2D u_image;
-  uniform vec2 u_resolution;
+  uniform vec2 u_texelSize;
   uniform float u_sharpness;
   uniform float u_brightness;
   uniform float u_contrast;
@@ -107,466 +47,476 @@ const FRAGMENT_SHADER_SRC = `
   uniform float u_warmth;
   uniform float u_tint;
   uniform float u_vignette;
+  uniform float u_zoom;
+  uniform float u_mirror;
   varying vec2 v_texCoord;
 
+  vec3 rgb2ycbcr(vec3 c) {
+    float y = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    float cb = (c.b - y) * 0.564 + 0.5;
+    float cr = (c.r - y) * 0.713 + 0.5;
+    return vec3(y, cb, cr);
+  }
+
+  vec3 ycbcr2rgb(vec3 ycc) {
+    float y = ycc.x;
+    float cb = (ycc.y - 0.5) / 0.564;
+    float cr = (ycc.z - 0.5) / 0.713;
+    return vec3(y + cr, y - 0.194 * cb - 0.509 * cr, y + cb);
+  }
+
   void main() {
-    vec2 step = 1.0 / u_resolution;
+    vec2 uv = v_texCoord;
+    if (u_mirror > 0.5) {
+      uv.x = 1.0 - uv.x;
+    }
+    uv = (uv - 0.5) / u_zoom + 0.5;
 
-    // Sample center and 4 neighbors for edge sharpening
-    vec3 center = texture2D(u_image, v_texCoord).rgb;
-    vec3 top    = texture2D(u_image, v_texCoord + vec2(0.0, -step.y)).rgb;
-    vec3 bottom = texture2D(u_image, v_texCoord + vec2(0.0,  step.y)).rgb;
-    vec3 left   = texture2D(u_image, v_texCoord + vec2(-step.x, 0.0)).rgb;
-    vec3 right  = texture2D(u_image, v_texCoord + vec2( step.x, 0.0)).rgb;
+    vec4 center = texture2D(u_image, uv);
+    vec2 dx = vec2(u_texelSize.x, 0.0);
+    vec2 dy = vec2(0.0, u_texelSize.y);
 
-    vec3 color = center * (1.0 + 4.0 * u_sharpness)
-                 - (top + bottom + left + right) * u_sharpness;
+    // 8-neighbor fine detail sampling
+    vec3 n  = texture2D(u_image, uv - dy).rgb;
+    vec3 s  = texture2D(u_image, uv + dy).rgb;
+    vec3 e  = texture2D(u_image, uv + dx).rgb;
+    vec3 w  = texture2D(u_image, uv - dx).rgb;
+    vec3 ne = texture2D(u_image, uv + dx - dy).rgb;
+    vec3 nw = texture2D(u_image, uv - dx - dy).rgb;
+    vec3 se = texture2D(u_image, uv + dx + dy).rgb;
+    vec3 sw = texture2D(u_image, uv - dx + dy).rgb;
 
-    // Brightness & Contrast
+    // Wider 2px blur for local clarity (removes foggy haze)
+    vec3 n2 = texture2D(u_image, uv - dy * 2.2).rgb;
+    vec3 s2 = texture2D(u_image, uv + dy * 2.2).rgb;
+    vec3 e2 = texture2D(u_image, uv + dx * 2.2).rgb;
+    vec3 w2 = texture2D(u_image, uv - dx * 2.2).rgb;
+
+    // Chroma noise reduction (smooths color speckles in dim lighting without blurring edges)
+    vec3 yccC = rgb2ycbcr(center.rgb);
+    vec2 avgChroma = (
+      rgb2ycbcr(n).yz + rgb2ycbcr(s).yz + rgb2ycbcr(e).yz + rgb2ycbcr(w).yz + yccC.yz
+    ) / 5.0;
+    vec3 cleanRgb = ycbcr2rgb(vec3(yccC.x, mix(yccC.yz, avgChroma, 0.55)));
+
+    // Fine edge sharpening + local micro-contrast
+    vec3 fineBlur = (n + s + e + w) * 0.15 + (ne + nw + se + sw) * 0.10;
+    vec3 wideBlur = (n2 + s2 + e2 + w2) * 0.25;
+    vec3 fineDetail = cleanRgb - fineBlur;
+    vec3 clarityDetail = cleanRgb - wideBlur;
+
+    vec3 color = cleanRgb + fineDetail * (u_sharpness * 1.45) + clarityDetail * (u_sharpness * 0.45);
+
+    // Brightness & S-curve contrast
     color = color * u_brightness;
     color = (color - 0.5) * u_contrast + 0.5;
 
-    // Warmth (Red vs Blue shift) & Tint (Green vs Magenta shift)
-    color.r += u_warmth * 0.25;
-    color.b -= u_warmth * 0.25;
-    color.g += u_tint * 0.2;
+    // Warmth & Tint
+    color.r += u_warmth;
+    color.b -= u_warmth;
+    color.g += u_tint;
 
     // Saturation
-    float luminance = dot(color, vec3(0.299, 0.587, 0.114));
-    color = mix(vec3(luminance), color, u_saturation);
+    float luma = dot(color, vec3(0.299, 0.587, 0.114));
+    color = mix(vec3(luma), color, u_saturation);
 
     // Vignette
-    if (u_vignette > 0.001) {
-      vec2 dist = v_texCoord - vec2(0.5, 0.5);
-      float vig = smoothstep(0.85, 0.25, length(dist) * (0.9 + u_vignette * 0.9));
-      color *= mix(1.0, vig, u_vignette);
-    }
+    float dist = distance(v_texCoord, vec2(0.5, 0.5));
+    color *= smoothstep(0.85, 0.85 - (u_vignette * 0.65 + 0.01), dist);
 
     gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
   }
 `;
 
-export default function ClearCamPro() {
-  const rawVideoRef = useRef<HTMLVideoElement | null>(null);
+export default function NaCamApp() {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glRef = useRef<WebGLRenderingContext | null>(null);
+  const programRef = useRef<WebGLProgram | null>(null);
+  const textureRef = useRef<WebGLTexture | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const animFrameRef = useRef<number | null>(null);
-  const glContextRef = useRef<{
-    gl: WebGLRenderingContext;
-    program: WebGLProgram;
-    texture: WebGLTexture;
-    uResolution: WebGLUniformLocation | null;
-    uSharpness: WebGLUniformLocation | null;
-    uBrightness: WebGLUniformLocation | null;
-    uContrast: WebGLUniformLocation | null;
-    uSaturation: WebGLUniformLocation | null;
-    uWarmth: WebGLUniformLocation | null;
-    uTint: WebGLUniformLocation | null;
-    uVignette: WebGLUniformLocation | null;
-  } | null>(null);
-
-  const [stream, setStream] = useState<MediaStream | null>(null);
-  const [isRecording, setIsRecording] = useState(false);
-  const [noiseCancel, setNoiseCancel] = useState(true);
-  const [showCreator, setShowCreator] = useState(false);
-  const [torchOn, setTorchOn] = useState(false);
-  const [hasTorch, setHasTorch] = useState(false);
-  const [flashEffect, setFlashEffect] = useState(false);
-
-  // Storage / Folder Selection State
-  const [saveDirHandle, setSaveDirHandle] = useState<any>(null);
-  const [saveFolderName, setSaveFolderName] = useState<string>("Default Downloads");
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-
-  // Zoom state
-  const [zoom, setZoom] = useState(1);
-  const [zoomRange, setZoomRange] = useState<{ min: number; max: number; step: number } | null>(null);
-
-  // Filters & Custom Filter Builder State
-  const [presets, setPresets] = useState<FilterPreset[]>(DEFAULT_PRESETS);
-  const [activePresetId, setActivePresetId] = useState<string>("hd-clean");
-  const [customFilterName, setCustomFilterName] = useState<string>("");
-
-  const [sharpness, setSharpness] = useState(0.45);
-  const [brightness, setBrightness] = useState(1.05);
-  const [contrast, setContrast] = useState(1.12);
-  const [saturation, setSaturation] = useState(1.08);
-  const [warmth, setWarmth] = useState(0.0);
-  const [tint, setTint] = useState(0.0);
-  const [vignette, setVignette] = useState(0.0);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
 
   const [facingMode, setFacingMode] = useState<"user" | "environment">("environment");
-  const [capturedMedia, setCapturedMedia] = useState<{
-    url: string;
-    blob: Blob;
-    type: "video" | "photo";
-    filename: string;
-  } | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [activeDeviceIndex, setActiveDeviceIndex] = useState<number>(0);
+  const [isSwitchingCam, setIsSwitchingCam] = useState(false);
+
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [noiseCancel, setNoiseCancel] = useState(true);
+  const [torchOn, setTorchOn] = useState(false);
+  const [hasTorch, setHasTorch] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [hwZoomRange, setHwZoomRange] = useState<{ min: number; max: number } | null>(null);
+  const [flashEffect, setFlashEffect] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [camResolution, setCamResolution] = useState<string>("");
+
+  // Filters & Studio
+  const [filters, setFilters] = useState<FilterPreset[]>(DEFAULT_FILTERS);
+  const [activeFilterId, setActiveFilterId] = useState<string>("pro-hd");
+  const [showStudio, setShowStudio] = useState(false);
+  const [customName, setCustomName] = useState("");
+  const [draft, setDraft] = useState<Omit<FilterPreset, "id" | "name">>({
+    sharpness: 0.75,
+    brightness: 1.05,
+    contrast: 1.15,
+    saturation: 1.08,
+    warmth: 0.02,
+    tint: 0.0,
+    vignette: 0.0,
+  });
+
+  // Storage Path State
+  const [dirHandle, setDirHandle] = useState<any>(null);
+  const [folderLabel, setFolderLabel] = useState<string>("Default Downloads");
+  const [showStorageHelp, setShowStorageHelp] = useState(false);
+
+  const activeFilter = filters.find((f) => f.id === activeFilterId) || filters[0];
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 3000);
+    setTimeout(() => setToastMsg(null), 3200);
   };
 
-  // Load saved custom filters from localStorage on mount
+  // Load saved custom filters
   useEffect(() => {
     try {
-      const saved = localStorage.getItem("clearcam_custom_filters");
+      const saved = localStorage.getItem("nacam_custom_filters");
       if (saved) {
         const parsed: FilterPreset[] = JSON.parse(saved);
-        setPresets([...DEFAULT_PRESETS, ...parsed]);
+        setFilters([...DEFAULT_FILTERS, ...parsed]);
       }
-    } catch (err) {
-      console.error("Failed to load custom filters:", err);
-    }
+    } catch {}
   }, []);
 
-  // Apply a filter preset
-  const applyPreset = (preset: FilterPreset) => {
-    setActivePresetId(preset.id);
-    setSharpness(preset.sharpness);
-    setBrightness(preset.brightness);
-    setContrast(preset.contrast);
-    setSaturation(preset.saturation);
-    setWarmth(preset.warmth);
-    setTint(preset.tint);
-    setVignette(preset.vignette);
-  };
+  // Recording timer
+  useEffect(() => {
+    if (!isRecording) {
+      setRecordSeconds(0);
+      return;
+    }
+    const timer = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [isRecording]);
 
-  // Save current slider values as a new custom filter
-  const handleSaveCustomFilter = () => {
-    const trimmed = customFilterName.trim();
-    if (!trimmed) {
-      showToast("Enter a filter name first");
+  // Robust Camera Start (stops old stream completely + enumerates exact deviceId fallback)
+  const startCamera = useCallback(
+    async (targetFacing: "user" | "environment", specificDeviceId?: string) => {
+      setIsSwitchingCam(true);
+      setTorchOn(false);
+
+      // 1. Fully release previous hardware lock before requesting new camera (critical for Android/Infinix)
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => {
+          track.stop();
+        });
+        streamRef.current = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+
+      // Small hardware release delay so Android camera HAL doesn't throw NotReadableError
+      await new Promise((r) => setTimeout(r, 180));
+
+      const audioConstraints = {
+        noiseSuppression: noiseCancel,
+        echoCancellation: noiseCancel,
+        autoGainControl: true,
+      };
+
+      const constraintAttempts: MediaStreamConstraints[] = [];
+
+      if (specificDeviceId) {
+        constraintAttempts.push({
+          video: {
+            deviceId: { exact: specificDeviceId },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            frameRate: { ideal: 30 },
+          },
+          audio: audioConstraints,
+        });
+      }
+
+      // Attempt 1: Exact facingMode + 1080p
+      constraintAttempts.push({
+        video: {
+          facingMode: { exact: targetFacing },
+          width: { ideal: 1920, min: 1280 },
+          height: { ideal: 1080, min: 720 },
+          frameRate: { ideal: 30 },
+        },
+        audio: audioConstraints,
+      });
+
+      // Attempt 2: Ideal facingMode + 1080p
+      constraintAttempts.push({
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: audioConstraints,
+      });
+
+      // Attempt 3: Basic video fallback
+      constraintAttempts.push({
+        video: { facingMode: targetFacing },
+        audio: audioConstraints,
+      });
+
+      let acquiredStream: MediaStream | null = null;
+      for (const constraints of constraintAttempts) {
+        try {
+          acquiredStream = await navigator.mediaDevices.getUserMedia(constraints);
+          if (acquiredStream) break;
+        } catch {
+          // Try next fallback constraint
+        }
+      }
+
+      if (!acquiredStream) {
+        setIsSwitchingCam(false);
+        showToast("Could not switch camera. Please check permissions.");
+        return;
+      }
+
+      streamRef.current = acquiredStream;
+
+      // Refresh device list after permission is granted so labels & deviceIds are visible
+      try {
+        const allDevices = await navigator.mediaDevices.enumerateDevices();
+        const cams = allDevices.filter((d) => d.kind === "videoinput");
+        setVideoDevices(cams);
+        const currentTrack = acquiredStream.getVideoTracks()[0];
+        const currentSettings = currentTrack.getSettings();
+        const idx = cams.findIndex((c) => c.deviceId === currentSettings.deviceId);
+        if (idx >= 0) setActiveDeviceIndex(idx);
+      } catch {}
+
+      const videoTrack = acquiredStream.getVideoTracks()[0];
+      const settings = videoTrack.getSettings();
+      if (settings.width && settings.height) {
+        setCamResolution(`${settings.width}x${settings.height}`);
+      }
+
+      const caps = (videoTrack.getCapabilities?.() || {}) as any;
+      setHasTorch(Boolean(caps.torch));
+
+      if (caps.zoom) {
+        setHwZoomRange({ min: caps.zoom.min || 1, max: Math.min(caps.zoom.max || 4, 6) });
+        setZoom(caps.zoom.min || 1);
+      } else {
+        setHwZoomRange(null);
+        setZoom(1);
+      }
+
+      // Force continuous autofocus & continuous exposure if supported
+      try {
+        const advanced: any[] = [];
+        if (caps.focusMode?.includes("continuous")) advanced.push({ focusMode: "continuous" });
+        if (caps.exposureMode?.includes("continuous")) advanced.push({ exposureMode: "continuous" });
+        if (caps.whiteBalanceMode?.includes("continuous")) advanced.push({ whiteBalanceMode: "continuous" });
+        if (advanced.length > 0) {
+          await videoTrack.applyConstraints({ advanced });
+        }
+      } catch {}
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = acquiredStream;
+        try {
+          await videoRef.current.play();
+        } catch {}
+      }
+
+      setIsSwitchingCam(false);
+    },
+    [noiseCancel]
+  );
+
+  useEffect(() => {
+    startCamera(facingMode);
+    return () => {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, [facingMode, startCamera]);
+
+  // Dedicated Flip Camera handler (cycles physical lenses if facingMode fails)
+  const handleFlipCamera = async () => {
+    if (isSwitchingCam || isRecording) return;
+
+    const nextFacing = facingMode === "environment" ? "user" : "environment";
+
+    // If browser exposes multiple cameras, find one matching the opposite facing label or cycle index
+    if (videoDevices.length > 1) {
+      const targetKeyword = nextFacing === "user" ? "front" : "back";
+      const matchedCam = videoDevices.find((d) =>
+        d.label.toLowerCase().includes(targetKeyword)
+      );
+      if (matchedCam) {
+        setFacingMode(nextFacing);
+        await startCamera(nextFacing, matchedCam.deviceId);
+        return;
+      }
+
+      // Otherwise cycle to the next physical camera deviceId
+      const nextIdx = (activeDeviceIndex + 1) % videoDevices.length;
+      setActiveDeviceIndex(nextIdx);
+      setFacingMode(nextFacing);
+      await startCamera(nextFacing, videoDevices[nextIdx].deviceId);
       return;
     }
 
-    const newPreset: FilterPreset = {
-      id: `custom-${Date.now()}`,
-      name: trimmed,
-      sharpness,
-      brightness,
-      contrast,
-      saturation,
-      warmth,
-      tint,
-      vignette,
-      isCustom: true,
-    };
-
-    const updatedAll = [...presets, newPreset];
-    setPresets(updatedAll);
-    setActivePresetId(newPreset.id);
-    setCustomFilterName("");
-
-    const customOnly = updatedAll.filter((p) => p.isCustom);
-    localStorage.setItem("clearcam_custom_filters", JSON.stringify(customOnly));
-    showToast(`Saved filter "${trimmed}"!`);
+    setFacingMode(nextFacing);
   };
 
-  // Delete a custom filter
-  const handleDeleteCustomFilter = (id: string) => {
-    const updatedAll = presets.filter((p) => p.id !== id);
-    setPresets(updatedAll);
-    const customOnly = updatedAll.filter((p) => p.isCustom);
-    localStorage.setItem("clearcam_custom_filters", JSON.stringify(customOnly));
-
-    if (activePresetId === id) {
-      applyPreset(DEFAULT_PRESETS[0]);
-    }
-    showToast("Filter deleted");
-  };
-
-  // Choose Internal Storage or SD Card Folder
-  const handleChooseFolder = async () => {
+  // Tap-to-Focus trigger on viewfinder
+  const handleTapFocus = async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const caps = (track.getCapabilities?.() || {}) as any;
     try {
-      if ("showDirectoryPicker" in window) {
-        const dirHandle = await (window as any).showDirectoryPicker({
-          mode: "readwrite",
-        });
-        setSaveDirHandle(dirHandle);
-        setSaveFolderName(dirHandle.name || "Custom Folder");
-        showToast(`Folder set: ${dirHandle.name}`);
-      } else {
-        alert(
-          "To pick Internal Storage or SD Card on Android Chrome:\n\n" +
-            "1. Tap the 3 dots (⋮) at top-right of Chrome.\n" +
-            "2. Go to Settings -> Downloads.\n" +
-            "3. Tap 'Download location' and choose SD Card or Internal Storage.\n" +
-            "4. Turn ON 'Ask where to save files' to pick a folder every time."
-        );
+      if (caps.focusMode?.includes("single-shot")) {
+        await track.applyConstraints({ advanced: [{ focusMode: "single-shot" } as any] });
+        setTimeout(() => {
+          if (caps.focusMode?.includes("continuous")) {
+            track.applyConstraints({ advanced: [{ focusMode: "continuous" } as any] }).catch(() => {});
+          }
+        }, 1200);
+        showToast("Refocused");
+      } else if (caps.focusMode?.includes("continuous")) {
+        await track.applyConstraints({ advanced: [{ focusMode: "continuous" } as any] });
+        showToast("Auto-focus locked");
       }
-    } catch (err: any) {
-      if (err?.name !== "AbortError") {
-        console.error("Folder picker error:", err);
-      }
-    }
+    } catch {}
   };
 
-  // Save media to chosen Internal/SD folder or standard download
-  const handleSaveMedia = async () => {
-    if (!capturedMedia) return;
-
+  // Toggle Flashlight / Torch
+  const handleToggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
     try {
-      if (saveDirHandle) {
-        const fileHandle = await saveDirHandle.getFileHandle(capturedMedia.filename, {
-          create: true,
-        });
-        const writable = await fileHandle.createWritable();
-        await writable.write(capturedMedia.blob);
-        await writable.close();
-        showToast(`Saved to ${saveFolderName}!`);
-        return;
-      }
-
-      if ("showSaveFilePicker" in window) {
-        const isPhoto = capturedMedia.type === "photo";
-        const fileHandle = await (window as any).showSaveFilePicker({
-          suggestedName: capturedMedia.filename,
-          types: [
-            {
-              description: isPhoto ? "JPEG Image" : "Video File",
-              accept: isPhoto
-                ? { "image/jpeg": [".jpg"] }
-                : { "video/webm": [".webm"], "video/mp4": [".mp4"] },
-            },
-          ],
-        });
-        const writable = await fileHandle.createWritable();
-        await writable.write(capturedMedia.blob);
-        await writable.close();
-        showToast("Saved successfully!");
-        return;
-      }
-    } catch (err: any) {
-      if (err?.name === "AbortError") return;
+      const next = !torchOn;
+      await track.applyConstraints({ advanced: [{ torch: next } as any] });
+      setTorchOn(next);
+    } catch {
+      showToast("Flash not available on this lens");
     }
-
-    const a = document.createElement("a");
-    a.href = capturedMedia.url;
-    a.download = capturedMedia.filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    showToast("Downloading...");
   };
 
-  // Initialize WebGL pipeline
-  const initWebGL = useCallback((canvas: HTMLCanvasElement) => {
+  // Zoom Change
+  const handleZoomChange = async (val: number) => {
+    setZoom(val);
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track && hwZoomRange) {
+      try {
+        await track.applyConstraints({ advanced: [{ zoom: val } as any] });
+      } catch {}
+    }
+  };
+
+  // Initialize WebGL Shader
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     const gl = canvas.getContext("webgl", { preserveDrawingBuffer: true });
-    if (!gl) return null;
+    if (!gl) return;
+    glRef.current = gl;
 
-    const compileShader = (type: number, source: string) => {
-      const shader = gl.createShader(type);
-      if (!shader) return null;
-      gl.shaderSource(shader, source);
+    const compile = (type: number, src: string) => {
+      const shader = gl.createShader(type)!;
+      gl.shaderSource(shader, src);
       gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-        gl.deleteShader(shader);
-        return null;
-      }
       return shader;
     };
 
-    const vs = compileShader(gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
-    const fs = compileShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
-    if (!vs || !fs) return null;
-
-    const program = gl.createProgram();
-    if (!program) return null;
-    gl.attachShader(program, vs);
-    gl.attachShader(program, fs);
+    const program = gl.createProgram()!;
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX_SHADER));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT_SHADER));
     gl.linkProgram(program);
     gl.useProgram(program);
+    programRef.current = program;
 
-    const positionBuffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+    const posBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
     gl.bufferData(
       gl.ARRAY_BUFFER,
       new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
       gl.STATIC_DRAW
     );
-
     const posLoc = gl.getAttribLocation(program, "a_position");
     gl.enableVertexAttribArray(posLoc);
     gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
 
-    const texCoordBuffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
+    const texBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, texBuf);
     gl.bufferData(
       gl.ARRAY_BUFFER,
       new Float32Array([0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0]),
       gl.STATIC_DRAW
     );
-
     const texLoc = gl.getAttribLocation(program, "a_texCoord");
     gl.enableVertexAttribArray(texLoc);
     gl.vertexAttribPointer(texLoc, 2, gl.FLOAT, false, 0, 0);
 
     const texture = gl.createTexture();
-    if (!texture) return null;
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-
-    return {
-      gl,
-      program,
-      texture,
-      uResolution: gl.getUniformLocation(program, "u_resolution"),
-      uSharpness: gl.getUniformLocation(program, "u_sharpness"),
-      uBrightness: gl.getUniformLocation(program, "u_brightness"),
-      uContrast: gl.getUniformLocation(program, "u_contrast"),
-      uSaturation: gl.getUniformLocation(program, "u_saturation"),
-      uWarmth: gl.getUniformLocation(program, "u_warmth"),
-      uTint: gl.getUniformLocation(program, "u_tint"),
-      uVignette: gl.getUniformLocation(program, "u_vignette"),
-    };
+    textureRef.current = texture;
   }, []);
 
-  // Start Camera & Noise-Cancelling Microphone
-  const startCamera = async () => {
-    if (stream) {
-      stream.getTracks().forEach((t) => t.stop());
-    }
-    setTorchOn(false);
-    setZoom(1);
-
-    try {
-      const mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode,
-          width: { ideal: 1920, min: 1280 },
-          height: { ideal: 1080, min: 720 },
-          frameRate: { ideal: 30 },
-        },
-        audio: {
-          noiseSuppression: noiseCancel,
-          echoCancellation: noiseCancel,
-          autoGainControl: true,
-        },
-      });
-
-      const videoTrack = mediaStream.getVideoTracks()[0];
-      const capabilities = (videoTrack.getCapabilities?.() || {}) as any;
-
-      setHasTorch(Boolean(capabilities.torch));
-
-      if (capabilities.zoom) {
-        setZoomRange({
-          min: capabilities.zoom.min || 1,
-          max: Math.min(capabilities.zoom.max || 4, 8),
-          step: capabilities.zoom.step || 0.1,
-        });
-      } else {
-        setZoomRange({ min: 1, max: 4, step: 0.1 });
-      }
-
-      if (capabilities.focusMode?.includes("continuous")) {
-        await videoTrack.applyConstraints({
-          advanced: [{ focusMode: "continuous" } as any],
-        });
-      }
-
-      setStream(mediaStream);
-      if (rawVideoRef.current) {
-        rawVideoRef.current.srcObject = mediaStream;
-        await rawVideoRef.current.play();
-      }
-    } catch (err) {
-      console.error("Camera access error:", err);
-      alert("Please allow camera and microphone permissions in your browser.");
-    }
-  };
-
+  // Render Loop
   useEffect(() => {
-    startCamera();
-    return () => {
-      stream?.getTracks().forEach((t) => t.stop());
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
-    };
-  }, [facingMode, noiseCancel]);
-
-  const handleZoomChange = async (newZoom: number) => {
-    setZoom(newZoom);
-    if (!stream) return;
-    const videoTrack = stream.getVideoTracks()[0];
-    const capabilities = (videoTrack.getCapabilities?.() || {}) as any;
-    if (capabilities.zoom) {
-      try {
-        await videoTrack.applyConstraints({
-          advanced: [{ zoom: newZoom } as any],
-        });
-      } catch (err) {
-        console.error("Hardware zoom failed:", err);
-      }
-    }
-  };
-
-  const toggleTorch = async () => {
-    if (!stream || !hasTorch) return;
-    const videoTrack = stream.getVideoTracks()[0];
-    const nextState = !torchOn;
-    try {
-      await videoTrack.applyConstraints({
-        advanced: [{ torch: nextState } as any],
-      });
-      setTorchOn(nextState);
-    } catch (err) {
-      console.error("Torch toggle failed:", err);
-    }
-  };
-
-  // WebGL Render Loop
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (!glContextRef.current) {
-      glContextRef.current = initWebGL(canvas);
-    }
-
     const render = () => {
-      const video = rawVideoRef.current;
-      const ctxObj = glContextRef.current;
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      const gl = glRef.current;
+      const program = programRef.current;
 
-      if (video && canvas && ctxObj && video.readyState >= 2) {
-        const {
-          gl,
-          texture,
-          uResolution,
-          uSharpness,
-          uBrightness,
-          uContrast,
-          uSaturation,
-          uWarmth,
-          uTint,
-          uVignette,
-        } = ctxObj;
-
+      if (video && canvas && gl && program && video.readyState >= 2) {
         if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
           canvas.width = video.videoWidth;
           canvas.height = video.videoHeight;
           gl.viewport(0, 0, canvas.width, canvas.height);
         }
 
-        gl.bindTexture(gl.TEXTURE_2D, texture);
+        const f = showStudio
+          ? draft
+          : {
+              sharpness: activeFilter.sharpness,
+              brightness: activeFilter.brightness,
+              contrast: activeFilter.contrast,
+              saturation: activeFilter.saturation,
+              warmth: activeFilter.warmth,
+              tint: activeFilter.tint,
+              vignette: activeFilter.vignette,
+            };
+
+        gl.useProgram(program);
+        gl.bindTexture(gl.TEXTURE_2D, textureRef.current);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
 
-        gl.uniform2f(uResolution, canvas.width, canvas.height);
-        gl.uniform1f(uSharpness, sharpness);
-        gl.uniform1f(uBrightness, brightness);
-        gl.uniform1f(uContrast, contrast);
-        gl.uniform1f(uSaturation, saturation);
-        gl.uniform1f(uWarmth, warmth);
-        gl.uniform1f(uTint, tint);
-        gl.uniform1f(uVignette, vignette);
+        gl.uniform2f(gl.getUniformLocation(program, "u_texelSize"), 1 / canvas.width, 1 / canvas.height);
+        gl.uniform1f(gl.getUniformLocation(program, "u_sharpness"), f.sharpness);
+        gl.uniform1f(gl.getUniformLocation(program, "u_brightness"), f.brightness);
+        gl.uniform1f(gl.getUniformLocation(program, "u_contrast"), f.contrast);
+        gl.uniform1f(gl.getUniformLocation(program, "u_saturation"), f.saturation);
+        gl.uniform1f(gl.getUniformLocation(program, "u_warmth"), f.warmth);
+        gl.uniform1f(gl.getUniformLocation(program, "u_tint"), f.tint);
+        gl.uniform1f(gl.getUniformLocation(program, "u_vignette"), f.vignette);
+        gl.uniform1f(gl.getUniformLocation(program, "u_zoom"), hwZoomRange ? 1.0 : zoom);
+        gl.uniform1f(gl.getUniformLocation(program, "u_mirror"), facingMode === "user" ? 1.0 : 0.0);
 
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
-
       animFrameRef.current = requestAnimationFrame(render);
     };
 
@@ -574,74 +524,85 @@ export default function ClearCamPro() {
     return () => {
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [sharpness, brightness, contrast, saturation, warmth, tint, vignette, initWebGL]);
+  }, [activeFilter, showStudio, draft, zoom, hwZoomRange, facingMode]);
 
-  // Capture High-Resolution Photo
-  const handleTakePhoto = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    setFlashEffect(true);
-    setTimeout(() => setFlashEffect(false), 150);
-
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const filename = `ClearCam_${timestamp}.jpg`;
-
-    const videoTrack = stream?.getVideoTracks()[0];
-    const hasHardwareZoom = Boolean((videoTrack?.getCapabilities?.() as any)?.zoom);
-
-    const finalizePhoto = (blob: Blob | null) => {
-      if (!blob) return;
-      setCapturedMedia({
-        url: URL.createObjectURL(blob),
-        blob,
-        type: "photo",
-        filename,
-      });
-    };
-
-    if (!hasHardwareZoom && zoom > 1) {
-      const tempCanvas = document.createElement("canvas");
-      tempCanvas.width = canvas.width;
-      tempCanvas.height = canvas.height;
-      const tCtx = tempCanvas.getContext("2d");
-      if (tCtx) {
-        const cropW = canvas.width / zoom;
-        const cropH = canvas.height / zoom;
-        const cropX = (canvas.width - cropW) / 2;
-        const cropY = (canvas.height - cropH) / 2;
-        tCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
-        tempCanvas.toBlob(finalizePhoto, "image/jpeg", 0.96);
+  // Save Blob to Selected Folder or Browser Download
+  const saveMediaFile = async (blob: Blob, filename: string) => {
+    if (dirHandle) {
+      try {
+        const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        showToast(`Saved to ${folderLabel}: ${filename}`);
         return;
+      } catch {
+        showToast("Folder permission expired—saving to Downloads");
+        setDirHandle(null);
+        setFolderLabel("Default Downloads");
       }
     }
 
-    canvas.toBlob(finalizePhoto, "image/jpeg", 0.96);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToast(`Saved: ${filename}`);
   };
 
-  // Start High-Bitrate Video Recording
+  // Choose Storage Folder (Internal / SD Card)
+  const handleChooseStorage = async () => {
+    if (typeof (window as any).showDirectoryPicker === "function") {
+      try {
+        const handle = await (window as any).showDirectoryPicker({ mode: "readwrite" });
+        setDirHandle(handle);
+        setFolderLabel(handle.name || "Custom Folder");
+        showToast(`Save path set to: ${handle.name}`);
+      } catch {}
+    } else {
+      setShowStorageHelp(true);
+    }
+  };
+
+  // Capture High-Res Photo (98% JPEG quality)
+  const handleTakePhoto = () => {
+    if (!canvasRef.current) return;
+    setFlashEffect(true);
+    setTimeout(() => setFlashEffect(false), 160);
+
+    canvasRef.current.toBlob(
+      (blob) => {
+        if (blob) {
+          saveMediaFile(blob, `NaCam_IMG_${Date.now()}.jpg`);
+        }
+      },
+      "image/jpeg",
+      0.98
+    );
+  };
+
+  // Record 10 Mbps High-Bitrate Video
   const handleStartRecording = () => {
-    if (!canvasRef.current || !stream) return;
-    setCapturedMedia(null);
+    if (!canvasRef.current || !streamRef.current) return;
     chunksRef.current = [];
 
     const canvasStream = canvasRef.current.captureStream(30);
-    const combinedStream = new MediaStream([
-      ...canvasStream.getVideoTracks(),
-      ...stream.getAudioTracks(),
-    ]);
+    const audioTracks = streamRef.current.getAudioTracks();
+    const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
 
     const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
       ? "video/webm;codecs=vp9"
+      : MediaRecorder.isTypeSupported("video/webm")
+      ? "video/webm"
       : "video/mp4";
 
-    const ext = mimeType.includes("mp4") ? "mp4" : "webm";
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const filename = `ClearCam_${timestamp}.${ext}`;
-
-    const recorder = new MediaRecorder(combinedStream, {
+    const recorder = new MediaRecorder(combined, {
       mimeType,
-      videoBitsPerSecond: 8000000,
+      videoBitsPerSecond: 10000000,
     });
     mediaRecorderRef.current = recorder;
 
@@ -650,13 +611,9 @@ export default function ClearCamPro() {
     };
 
     recorder.onstop = () => {
+      const ext = mimeType.includes("mp4") ? "mp4" : "webm";
       const blob = new Blob(chunksRef.current, { type: mimeType });
-      setCapturedMedia({
-        url: URL.createObjectURL(blob),
-        blob,
-        type: "video",
-        filename,
-      });
+      saveMediaFile(blob, `NaCam_VID_${Date.now()}.${ext}`);
     };
 
     recorder.start();
@@ -668,311 +625,345 @@ export default function ClearCamPro() {
     setIsRecording(false);
   };
 
-  const videoTrack = stream?.getVideoTracks()[0];
-  const hasHardwareZoom = Boolean((videoTrack?.getCapabilities?.() as any)?.zoom);
-  const currentPreset = presets.find((p) => p.id === activePresetId);
+  // Save Custom Filter
+  const handleSaveCustomFilter = () => {
+    const cleanName = customName.trim() || `Custom ${filters.length - DEFAULT_FILTERS.length + 1}`;
+    const newFilter: FilterPreset = {
+      id: `custom-${Date.now()}`,
+      name: cleanName,
+      ...draft,
+      isCustom: true,
+    };
+    const updated = [...filters, newFilter];
+    setFilters(updated);
+    setActiveFilterId(newFilter.id);
+    setCustomName("");
+    setShowStudio(false);
+
+    const customOnly = updated.filter((f) => f.isCustom);
+    localStorage.setItem("nacam_custom_filters", JSON.stringify(customOnly));
+    showToast(`Filter "${cleanName}" saved!`);
+  };
+
+  const handleDeleteCustomFilter = (id: string) => {
+    const updated = filters.filter((f) => f.id !== id);
+    setFilters(updated);
+    if (activeFilterId === id) setActiveFilterId("pro-hd");
+    const customOnly = updated.filter((f) => f.isCustom);
+    localStorage.setItem("nacam_custom_filters", JSON.stringify(customOnly));
+    showToast("Filter deleted");
+  };
+
+  const formatTime = (sec: number) => {
+    const m = Math.floor(sec / 60).toString().padStart(2, "0");
+    const s = (sec % 60).toString().padStart(2, "0");
+    return `${m}:${s}`;
+  };
 
   return (
-    <main className="flex flex-col items-center justify-between min-h-screen bg-black text-white p-3 select-none">
-      {/* Top Bar */}
-      <div className="w-full max-w-md flex flex-col gap-1.5 py-1">
-        <div className="flex justify-between items-center gap-1">
-          <h1 className="text-sm font-bold tracking-wide">ClearCam Pro</h1>
-          <div className="flex gap-1.5 flex-wrap justify-end">
-            {hasTorch && (
-              <button
-                onClick={toggleTorch}
-                className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                  torchOn ? "bg-yellow-500 text-black" : "bg-gray-800 text-gray-200"
-                }`}
-              >
-                Flash
-              </button>
-            )}
-            <button
-              onClick={() => setNoiseCancel(!noiseCancel)}
-              className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                noiseCancel ? "bg-green-600" : "bg-gray-800"
-              }`}
-            >
-              Mic: {noiseCancel ? "ON" : "OFF"}
-            </button>
-            <button
-              onClick={() => setShowCreator(!showCreator)}
-              className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                showCreator ? "bg-purple-600" : "bg-gray-800 text-purple-300"
-              }`}
-            >
-              {showCreator ? "Close Studio" : "+ Filter Studio"}
-            </button>
-          </div>
-        </div>
+    <main className="relative flex flex-col justify-between min-h-screen bg-black text-white select-none overflow-hidden">
+      <video ref={videoRef} autoPlay playsInline muted className="hidden" />
 
-        {/* Storage Path Selector Bar */}
-        <div className="flex items-center justify-between bg-gray-900/90 px-3 py-1.5 rounded-xl text-xs">
-          <span className="text-gray-300 truncate max-w-[65%]">
-            Save to: <strong className="text-white">{saveFolderName}</strong>
-          </span>
+      {/* Top Controls */}
+      <header className="z-20 flex items-center justify-between px-3 pt-3 pb-2 bg-gradient-to-b from-black/85 to-transparent">
+        <div className="flex items-center gap-1.5">
           <button
-            onClick={handleChooseFolder}
-            className="px-2.5 py-1 bg-gray-800 hover:bg-gray-700 text-blue-400 rounded-lg font-semibold"
+            onClick={() => setNoiseCancel(!noiseCancel)}
+            className={`px-2.5 py-1.5 rounded-full text-xs font-semibold transition ${
+              noiseCancel ? "bg-emerald-600 text-white" : "bg-zinc-800 text-zinc-300"
+            }`}
           >
-            Choose Folder / SD
+            {noiseCancel ? "Mic Clean ON" : "Mic Raw"}
           </button>
+
+          {hasTorch && (
+            <button
+              onClick={handleToggleTorch}
+              className={`px-2.5 py-1.5 rounded-full text-xs font-semibold transition ${
+                torchOn ? "bg-amber-500 text-black" : "bg-zinc-800 text-zinc-300"
+              }`}
+            >
+              {torchOn ? "Flash ON" : "Flash"}
+            </button>
+          )}
         </div>
-      </div>
 
-      {/* Hidden Raw Video Feed */}
-      <video ref={rawVideoRef} autoPlay playsInline muted className="hidden" />
+        {isRecording ? (
+          <div className="px-3 py-1 rounded-full bg-red-600/90 text-xs font-bold tracking-wider animate-pulse">
+            REC {formatTime(recordSeconds)}
+          </div>
+        ) : (
+          <button
+            onClick={handleChooseStorage}
+            className="px-2.5 py-1.5 rounded-full bg-zinc-800/90 border border-zinc-700 text-xs text-zinc-200 max-w-[135px] truncate"
+          >
+            Save: {folderLabel}
+          </button>
+        )}
 
-      {/* WebGL Enhanced Viewfinder */}
-      <div className="relative w-full max-w-md aspect-[9/16] bg-gray-900 rounded-2xl overflow-hidden shadow-xl">
-        <canvas
-          ref={canvasRef}
-          style={
-            !hasHardwareZoom && zoom > 1
-              ? { transform: `scale(${zoom})`, transformOrigin: "center center" }
-              : undefined
-          }
-          className="w-full h-full object-cover transition-transform duration-75"
-        />
+        <button
+          onClick={() => {
+            if (!showStudio) {
+              setDraft({
+                sharpness: activeFilter.sharpness,
+                brightness: activeFilter.brightness,
+                contrast: activeFilter.contrast,
+                saturation: activeFilter.saturation,
+                warmth: activeFilter.warmth,
+                tint: activeFilter.tint,
+                vignette: activeFilter.vignette,
+              });
+            }
+            setShowStudio(!showStudio);
+          }}
+          className={`px-2.5 py-1.5 rounded-full text-xs font-semibold transition ${
+            showStudio ? "bg-blue-600 text-white" : "bg-zinc-800 text-zinc-200"
+          }`}
+        >
+          {showStudio ? "Close Studio" : "+ Filter Studio"}
+        </button>
+      </header>
 
-        {flashEffect && <div className="absolute inset-0 bg-white opacity-80 pointer-events-none" />}
+      {/* Live WebGL Viewfinder (Tap to Refocus) */}
+      <div
+        onClick={handleTapFocus}
+        className="relative flex-1 flex items-center justify-center overflow-hidden mx-2 rounded-2xl bg-zinc-950"
+      >
+        <canvas ref={canvasRef} className="w-full h-full object-cover" />
+        {flashEffect && <div className="absolute inset-0 bg-white/85 pointer-events-none" />}
+
+        {camResolution && (
+          <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/60 text-[10px] text-zinc-300 font-mono">
+            {facingMode === "user" ? "FRONT" : "BACK"} • {camResolution}
+          </div>
+        )}
 
         {toastMsg && (
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-blue-600/95 text-white text-xs font-semibold px-3 py-1.5 rounded-full shadow-lg whitespace-nowrap">
+          <div className="absolute top-9 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-black/85 border border-zinc-700 text-xs text-white shadow-lg whitespace-nowrap z-30">
             {toastMsg}
           </div>
         )}
 
         {/* Zoom Slider */}
-        {zoomRange && (
-          <div className="absolute bottom-14 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-sm px-3 py-1 rounded-full flex items-center gap-2">
-            <span className="text-xs font-semibold w-9 text-center">{zoom.toFixed(1)}x</span>
-            <input
-              type="range"
-              min={zoomRange.min}
-              max={zoomRange.max}
-              step={zoomRange.step}
-              value={zoom}
-              onChange={(e) => handleZoomChange(Number(e.target.value))}
-              className="w-28 accent-blue-500"
-            />
-          </div>
-        )}
-
-        {/* Horizontal Filter Strip at Bottom of Viewfinder */}
-        <div className="absolute bottom-2 left-0 right-0 px-2 flex gap-1.5 overflow-x-auto no-scrollbar">
-          {presets.map((preset) => (
-            <button
-              key={preset.id}
-              onClick={() => applyPreset(preset)}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
-                activePresetId === preset.id
-                  ? "bg-blue-600 text-white shadow"
-                  : "bg-black/65 text-gray-200 hover:bg-black/80"
-              }`}
-            >
-              {preset.name}
-            </button>
-          ))}
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-black/65 backdrop-blur-sm px-3 py-1 rounded-full border border-white/10"
+        >
+          <span className="text-[11px] font-mono text-zinc-300">{zoom.toFixed(1)}x</span>
+          <input
+            type="range"
+            min={hwZoomRange ? hwZoomRange.min : 1}
+            max={hwZoomRange ? hwZoomRange.max : 4}
+            step={0.1}
+            value={zoom}
+            onChange={(e) => handleZoomChange(parseFloat(e.target.value))}
+            className="w-28 accent-blue-500"
+          />
         </div>
       </div>
 
-      {/* Custom Filter Creator Studio */}
-      {showCreator && (
-        <div className="w-full max-w-md flex flex-col gap-2 bg-gray-900/95 p-3 rounded-xl mt-2 text-xs border border-gray-800">
-          <div className="flex justify-between items-center border-b border-gray-800 pb-1.5">
-            <span className="font-bold text-purple-300">Filter Creator Studio</span>
-            {currentPreset?.isCustom && (
+      {/* Custom Filter Creator Studio Panel */}
+      {showStudio && (
+        <section className="z-30 mx-2 mt-2 p-3 rounded-2xl bg-zinc-900/95 border border-zinc-800 text-xs space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-sm text-white">Filter Creator Studio</span>
+            {activeFilter.isCustom && (
               <button
-                onClick={() => handleDeleteCustomFilter(currentPreset.id)}
-                className="text-red-400 hover:text-red-300 font-semibold"
+                onClick={() => handleDeleteCustomFilter(activeFilter.id)}
+                className="text-red-400 underline text-xs"
               >
-                Delete "{currentPreset.name}"
+                Delete "{activeFilter.name}"
               </button>
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-1.5">
-            <div className="flex justify-between items-center">
-              <span>Sharpness ({Math.round(sharpness * 100)}%)</span>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+            <label className="flex flex-col">
+              <span className="text-zinc-400">Ultra Sharpness ({Math.round(draft.sharpness * 100)}%)</span>
               <input
                 type="range"
                 min="0"
-                max="1.2"
+                max="1.5"
                 step="0.05"
-                value={sharpness}
-                onChange={(e) => {
-                  setActivePresetId("custom-unsaved");
-                  setSharpness(Number(e.target.value));
-                }}
-                className="w-40 accent-purple-500"
+                value={draft.sharpness}
+                onChange={(e) => setDraft({ ...draft, sharpness: parseFloat(e.target.value) })}
+                className="accent-blue-500"
               />
-            </div>
+            </label>
 
-            <div className="flex justify-between items-center">
-              <span>Brightness ({Math.round(brightness * 100)}%)</span>
+            <label className="flex flex-col">
+              <span className="text-zinc-400">Brightness ({Math.round(draft.brightness * 100)}%)</span>
               <input
                 type="range"
                 min="0.7"
-                max="1.4"
+                max="1.45"
                 step="0.02"
-                value={brightness}
-                onChange={(e) => {
-                  setActivePresetId("custom-unsaved");
-                  setBrightness(Number(e.target.value));
-                }}
-                className="w-40 accent-purple-500"
+                value={draft.brightness}
+                onChange={(e) => setDraft({ ...draft, brightness: parseFloat(e.target.value) })}
+                className="accent-blue-500"
               />
-            </div>
+            </label>
 
-            <div className="flex justify-between items-center">
-              <span>Contrast ({Math.round(contrast * 100)}%)</span>
+            <label className="flex flex-col">
+              <span className="text-zinc-400">Contrast ({Math.round(draft.contrast * 100)}%)</span>
               <input
                 type="range"
                 min="0.8"
-                max="1.5"
+                max="1.55"
                 step="0.02"
-                value={contrast}
-                onChange={(e) => {
-                  setActivePresetId("custom-unsaved");
-                  setContrast(Number(e.target.value));
-                }}
-                className="w-40 accent-purple-500"
+                value={draft.contrast}
+                onChange={(e) => setDraft({ ...draft, contrast: parseFloat(e.target.value) })}
+                className="accent-blue-500"
               />
-            </div>
+            </label>
 
-            <div className="flex justify-between items-center">
-              <span>Saturation ({Math.round(saturation * 100)}%)</span>
+            <label className="flex flex-col">
+              <span className="text-zinc-400">Saturation ({Math.round(draft.saturation * 100)}%)</span>
               <input
                 type="range"
                 min="0"
                 max="1.8"
                 step="0.05"
-                value={saturation}
-                onChange={(e) => {
-                  setActivePresetId("custom-unsaved");
-                  setSaturation(Number(e.target.value));
-                }}
-                className="w-40 accent-purple-500"
+                value={draft.saturation}
+                onChange={(e) => setDraft({ ...draft, saturation: parseFloat(e.target.value) })}
+                className="accent-blue-500"
               />
-            </div>
+            </label>
 
-            <div className="flex justify-between items-center">
-              <span>Warmth ({warmth > 0 ? `+${Math.round(warmth * 100)}` : Math.round(warmth * 100)})</span>
+            <label className="flex flex-col">
+              <span className="text-zinc-400">Warmth ({Math.round(draft.warmth * 100)})</span>
               <input
                 type="range"
-                min="-0.5"
-                max="0.5"
-                step="0.02"
-                value={warmth}
-                onChange={(e) => {
-                  setActivePresetId("custom-unsaved");
-                  setWarmth(Number(e.target.value));
-                }}
-                className="w-40 accent-purple-500"
+                min="-0.25"
+                max="0.25"
+                step="0.01"
+                value={draft.warmth}
+                onChange={(e) => setDraft({ ...draft, warmth: parseFloat(e.target.value) })}
+                className="accent-amber-500"
               />
-            </div>
+            </label>
 
-            <div className="flex justify-between items-center">
-              <span>Tint ({tint > 0 ? `+${Math.round(tint * 100)}` : Math.round(tint * 100)})</span>
-              <input
-                type="range"
-                min="-0.5"
-                max="0.5"
-                step="0.02"
-                value={tint}
-                onChange={(e) => {
-                  setActivePresetId("custom-unsaved");
-                  setTint(Number(e.target.value));
-                }}
-                className="w-40 accent-purple-500"
-              />
-            </div>
-
-            <div className="flex justify-between items-center">
-              <span>Vignette ({Math.round(vignette * 100)}%)</span>
+            <label className="flex flex-col">
+              <span className="text-zinc-400">Vignette ({Math.round(draft.vignette * 100)}%)</span>
               <input
                 type="range"
                 min="0"
                 max="0.8"
                 step="0.05"
-                value={vignette}
-                onChange={(e) => {
-                  setActivePresetId("custom-unsaved");
-                  setVignette(Number(e.target.value));
-                }}
-                className="w-40 accent-purple-500"
+                value={draft.vignette}
+                onChange={(e) => setDraft({ ...draft, vignette: parseFloat(e.target.value) })}
+                className="accent-blue-500"
               />
-            </div>
+            </label>
           </div>
 
-          {/* Save Custom Filter Input */}
-          <div className="flex gap-2 pt-1.5 border-t border-gray-800">
+          <div className="flex gap-2 pt-1">
             <input
               type="text"
-              placeholder="Name your filter (e.g. Lagos Sunset)"
-              value={customFilterName}
-              onChange={(e) => setCustomFilterName(e.target.value)}
-              className="flex-1 bg-gray-800 text-white px-2.5 py-1.5 rounded-lg outline-none focus:ring-1 focus:ring-purple-500"
+              placeholder="Name your filter (e.g. Lagos Crisp)"
+              value={customName}
+              onChange={(e) => setCustomName(e.target.value)}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-zinc-800 border border-zinc-700 text-white text-xs outline-none"
             />
             <button
               onClick={handleSaveCustomFilter}
-              className="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 rounded-lg font-semibold text-white"
+              className="px-3.5 py-1.5 rounded-lg bg-blue-600 font-semibold text-white text-xs"
             >
               Save Filter
             </button>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Bottom Controls: Flip | Photo | Video | Save */}
-      <div className="w-full max-w-md flex items-center justify-between px-2 py-3">
+      {/* Horizontal Filter Bar */}
+      <div className="z-20 flex gap-2 overflow-x-auto px-3 pt-2.5 pb-1 no-scrollbar">
+        {filters.map((f) => {
+          const selected = f.id === activeFilterId && !showStudio;
+          return (
+            <button
+              key={f.id}
+              onClick={() => {
+                setShowStudio(false);
+                setActiveFilterId(f.id);
+              }}
+              className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition ${
+                selected
+                  ? "bg-white text-black font-bold"
+                  : "bg-zinc-900 text-zinc-300 border border-zinc-800"
+              }`}
+            >
+              {f.name}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Bottom Shutter Controls */}
+      <footer className="z-20 flex items-center justify-around px-4 py-4 bg-black">
         <button
-          onClick={() =>
-            setFacingMode((prev) => (prev === "user" ? "environment" : "user"))
-          }
-          className="px-3.5 py-2 bg-gray-800 rounded-full text-xs font-semibold"
+          type="button"
+          disabled={isSwitchingCam || isRecording}
+          onClick={handleFlipCamera}
+          className="px-4 py-2.5 rounded-full bg-zinc-800 active:bg-zinc-700 disabled:opacity-50 text-xs font-semibold"
         >
-          Flip
+          {isSwitchingCam ? "Switching..." : "Flip Cam"}
         </button>
 
+        {/* Photo Shutter */}
         <button
+          type="button"
           onClick={handleTakePhoto}
-          disabled={isRecording}
-          className="w-12 h-12 bg-white rounded-full border-4 border-gray-400 active:scale-95 disabled:opacity-40"
+          className="w-14 h-14 rounded-full bg-white border-4 border-zinc-400 active:scale-95 transition flex items-center justify-center"
           aria-label="Take Photo"
-          title="Take Photo"
-        />
+        >
+          <span className="text-[10px] font-bold text-black">PHOTO</span>
+        </button>
 
+        {/* Video Record / Stop */}
         {!isRecording ? (
           <button
+            type="button"
             onClick={handleStartRecording}
-            className="w-16 h-16 bg-red-600 rounded-full border-4 border-white active:scale-95"
-            aria-label="Start Video Recording"
-            title="Record Video"
-          />
-        ) : (
-          <button
-            onClick={handleStopRecording}
-            className="w-16 h-16 bg-gray-200 rounded-2xl border-4 border-red-600 animate-pulse"
-            aria-label="Stop Video Recording"
-            title="Stop Recording"
-          />
-        )}
-
-        {capturedMedia ? (
-          <button
-            onClick={handleSaveMedia}
-            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 rounded-full text-xs font-semibold"
+            className="w-16 h-16 rounded-full bg-red-600 border-4 border-white active:scale-95 transition flex items-center justify-center"
+            aria-label="Record Video"
           >
-            Save {capturedMedia.type === "photo" ? "JPG" : "Vid"}
+            <span className="text-[10px] font-bold text-white">REC</span>
           </button>
         ) : (
-          <div className="w-14" />
+          <button
+            type="button"
+            onClick={handleStopRecording}
+            className="w-16 h-16 rounded-2xl bg-zinc-100 border-4 border-red-600 active:scale-95 transition flex items-center justify-center"
+            aria-label="Stop Recording"
+          >
+            <span className="w-5 h-5 bg-red-600 rounded-sm" />
+          </button>
         )}
-      </div>
+      </footer>
+
+      {/* Android Chrome SD Card / Internal Storage Modal */}
+      {showStorageHelp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="max-w-sm w-full bg-zinc-900 border border-zinc-700 rounded-2xl p-4 space-y-3 text-xs">
+            <h2 className="text-sm font-bold text-white">Choose Internal or SD Card Storage</h2>
+            <p className="text-zinc-300 leading-relaxed">
+              Mobile Chrome manages SD card permissions through browser settings:
+            </p>
+            <ol className="list-decimal pl-4 space-y-1.5 text-zinc-200">
+              <li>Tap the <strong>3 dots (⋮)</strong> in Chrome&apos;s top-right corner.</li>
+              <li>Go to <strong>Downloads</strong> -&gt; tap the <strong>Settings gear (⚙)</strong>.</li>
+              <li>Tap <strong>Download location</strong> and select <strong>SD Card</strong> or <strong>Internal Storage</strong>.</li>
+              <li>Turn on <strong>Ask where to save files</strong> to pick every time you capture.</li>
+            </ol>
+            <button
+              onClick={() => setShowStorageHelp(false)}
+              className="w-full py-2 rounded-xl bg-blue-600 text-white font-semibold"
+            >
+              Got It
+            </button>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
