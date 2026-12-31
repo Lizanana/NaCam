@@ -16,13 +16,13 @@ interface FilterPreset {
 }
 
 const DEFAULT_FILTERS: FilterPreset[] = [
-  { id: "pro-hd", name: "Ultra Crisp", sharpness: 0.75, brightness: 1.05, contrast: 1.15, saturation: 1.08, warmth: 0.02, tint: 0.0, vignette: 0.0, isCustom: false },
-  { id: "hd-clean", name: "HD Clean", sharpness: 0.45, brightness: 1.03, contrast: 1.10, saturation: 1.05, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
+  { id: "pro-hd", name: "Ultra Crisp", sharpness: 0.85, brightness: 1.04, contrast: 1.14, saturation: 1.02, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
+  { id: "hd-clean", name: "HD Clean", sharpness: 0.50, brightness: 1.02, contrast: 1.08, saturation: 1.0, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
   { id: "natural", name: "Natural", sharpness: 0.0, brightness: 1.0, contrast: 1.0, saturation: 1.0, warmth: 0.0, tint: 0.0, vignette: 0.0, isCustom: false },
-  { id: "vivid", name: "Vivid Pop", sharpness: 0.55, brightness: 1.05, contrast: 1.18, saturation: 1.32, warmth: 0.04, tint: 0.0, vignette: 0.05, isCustom: false },
-  { id: "golden", name: "Golden Glow", sharpness: 0.45, brightness: 1.06, contrast: 1.12, saturation: 1.14, warmth: 0.16, tint: 0.02, vignette: 0.15, isCustom: false },
-  { id: "cinema", name: "Cool Cinema", sharpness: 0.60, brightness: 0.98, contrast: 1.22, saturation: 0.92, warmth: -0.14, tint: 0.04, vignette: 0.22, isCustom: false },
-  { id: "noir", name: "Noir B&W", sharpness: 0.70, brightness: 1.04, contrast: 1.35, saturation: 0.0, warmth: 0.0, tint: 0.0, vignette: 0.28, isCustom: false },
+  { id: "vivid", name: "Vivid Pop", sharpness: 0.60, brightness: 1.04, contrast: 1.15, saturation: 1.22, warmth: 0.02, tint: 0.0, vignette: 0.05, isCustom: false },
+  { id: "golden", name: "Golden Glow", sharpness: 0.50, brightness: 1.05, contrast: 1.10, saturation: 1.08, warmth: 0.08, tint: 0.01, vignette: 0.12, isCustom: false },
+  { id: "cinema", name: "Cool Cinema", sharpness: 0.65, brightness: 0.99, contrast: 1.20, saturation: 0.92, warmth: -0.10, tint: 0.02, vignette: 0.18, isCustom: false },
+  { id: "noir", name: "Noir B&W", sharpness: 0.75, brightness: 1.04, contrast: 1.32, saturation: 0.0, warmth: 0.0, tint: 0.0, vignette: 0.25, isCustom: false },
 ];
 
 const VERTEX_SHADER = `
@@ -35,7 +35,6 @@ const VERTEX_SHADER = `
   }
 `;
 
-// Multi-radius unsharp mask + local clarity micro-contrast + chroma denoise
 const FRAGMENT_SHADER = `
   precision highp float;
   uniform sampler2D u_image;
@@ -51,20 +50,6 @@ const FRAGMENT_SHADER = `
   uniform float u_mirror;
   varying vec2 v_texCoord;
 
-  vec3 rgb2ycbcr(vec3 c) {
-    float y = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-    float cb = (c.b - y) * 0.564 + 0.5;
-    float cr = (c.r - y) * 0.713 + 0.5;
-    return vec3(y, cb, cr);
-  }
-
-  vec3 ycbcr2rgb(vec3 ycc) {
-    float y = ycc.x;
-    float cb = (ycc.y - 0.5) / 0.564;
-    float cr = (ycc.z - 0.5) / 0.713;
-    return vec3(y + cr, y - 0.194 * cb - 0.509 * cr, y + cb);
-  }
-
   void main() {
     vec2 uv = v_texCoord;
     if (u_mirror > 0.5) {
@@ -72,11 +57,11 @@ const FRAGMENT_SHADER = `
     }
     uv = (uv - 0.5) / u_zoom + 0.5;
 
-    vec4 center = texture2D(u_image, uv);
+    vec3 center = texture2D(u_image, uv).rgb;
     vec2 dx = vec2(u_texelSize.x, 0.0);
     vec2 dy = vec2(0.0, u_texelSize.y);
 
-    // 8-neighbor fine detail sampling
+    // 8-neighbor fine edge sampling
     vec3 n  = texture2D(u_image, uv - dy).rgb;
     vec3 s  = texture2D(u_image, uv + dy).rgb;
     vec3 e  = texture2D(u_image, uv + dx).rgb;
@@ -86,32 +71,26 @@ const FRAGMENT_SHADER = `
     vec3 se = texture2D(u_image, uv + dx + dy).rgb;
     vec3 sw = texture2D(u_image, uv - dx + dy).rgb;
 
-    // Wider 2px blur for local clarity (removes foggy haze)
-    vec3 n2 = texture2D(u_image, uv - dy * 2.2).rgb;
-    vec3 s2 = texture2D(u_image, uv + dy * 2.2).rgb;
-    vec3 e2 = texture2D(u_image, uv + dx * 2.2).rgb;
-    vec3 w2 = texture2D(u_image, uv - dx * 2.2).rgb;
+    // Wide radius sampling for de-hazing & local clarity
+    vec3 n2 = texture2D(u_image, uv - dy * 2.5).rgb;
+    vec3 s2 = texture2D(u_image, uv + dy * 2.5).rgb;
+    vec3 e2 = texture2D(u_image, uv + dx * 2.5).rgb;
+    vec3 w2 = texture2D(u_image, uv - dx * 2.5).rgb;
 
-    // Chroma noise reduction (smooths color speckles in dim lighting without blurring edges)
-    vec3 yccC = rgb2ycbcr(center.rgb);
-    vec2 avgChroma = (
-      rgb2ycbcr(n).yz + rgb2ycbcr(s).yz + rgb2ycbcr(e).yz + rgb2ycbcr(w).yz + yccC.yz
-    ) / 5.0;
-    vec3 cleanRgb = ycbcr2rgb(vec3(yccC.x, mix(yccC.yz, avgChroma, 0.55)));
-
-    // Fine edge sharpening + local micro-contrast
     vec3 fineBlur = (n + s + e + w) * 0.15 + (ne + nw + se + sw) * 0.10;
     vec3 wideBlur = (n2 + s2 + e2 + w2) * 0.25;
-    vec3 fineDetail = cleanRgb - fineBlur;
-    vec3 clarityDetail = cleanRgb - wideBlur;
 
-    vec3 color = cleanRgb + fineDetail * (u_sharpness * 1.45) + clarityDetail * (u_sharpness * 0.45);
+    vec3 fineDetail = center - fineBlur;
+    vec3 clarityDetail = center - wideBlur;
 
-    // Brightness & S-curve contrast
+    // Apply crisp edge sharpening + local micro-contrast directly in RGB (no chroma bleed)
+    vec3 color = center + fineDetail * (u_sharpness * 1.55) + clarityDetail * (u_sharpness * 0.45);
+
+    // Brightness & Contrast
     color = color * u_brightness;
     color = (color - 0.5) * u_contrast + 0.5;
 
-    // Warmth & Tint
+    // Gentle, natural Warmth & Tint
     color.r += u_warmth;
     color.b -= u_warmth;
     color.g += u_tint;
@@ -155,22 +134,20 @@ export default function NaCamApp() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [camResolution, setCamResolution] = useState<string>("");
 
-  // Filters & Studio
   const [filters, setFilters] = useState<FilterPreset[]>(DEFAULT_FILTERS);
   const [activeFilterId, setActiveFilterId] = useState<string>("pro-hd");
   const [showStudio, setShowStudio] = useState(false);
   const [customName, setCustomName] = useState("");
   const [draft, setDraft] = useState<Omit<FilterPreset, "id" | "name">>({
-    sharpness: 0.75,
-    brightness: 1.05,
-    contrast: 1.15,
-    saturation: 1.08,
-    warmth: 0.02,
+    sharpness: 0.85,
+    brightness: 1.04,
+    contrast: 1.14,
+    saturation: 1.02,
+    warmth: 0.0,
     tint: 0.0,
     vignette: 0.0,
   });
 
-  // Storage Path State
   const [dirHandle, setDirHandle] = useState<any>(null);
   const [folderLabel, setFolderLabel] = useState<string>("Default Downloads");
   const [showStorageHelp, setShowStorageHelp] = useState(false);
@@ -182,7 +159,6 @@ export default function NaCamApp() {
     setTimeout(() => setToastMsg(null), 3200);
   };
 
-  // Load saved custom filters
   useEffect(() => {
     try {
       const saved = localStorage.getItem("nacam_custom_filters");
@@ -193,7 +169,6 @@ export default function NaCamApp() {
     } catch {}
   }, []);
 
-  // Recording timer
   useEffect(() => {
     if (!isRecording) {
       setRecordSeconds(0);
@@ -203,24 +178,19 @@ export default function NaCamApp() {
     return () => clearInterval(timer);
   }, [isRecording]);
 
-  // Robust Camera Start (stops old stream completely + enumerates exact deviceId fallback)
   const startCamera = useCallback(
     async (targetFacing: "user" | "environment", specificDeviceId?: string) => {
       setIsSwitchingCam(true);
       setTorchOn(false);
 
-      // 1. Fully release previous hardware lock before requesting new camera (critical for Android/Infinix)
       if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => {
-          track.stop();
-        });
+        streamRef.current.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
       }
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
 
-      // Small hardware release delay so Android camera HAL doesn't throw NotReadableError
       await new Promise((r) => setTimeout(r, 180));
 
       const audioConstraints = {
@@ -243,7 +213,6 @@ export default function NaCamApp() {
         });
       }
 
-      // Attempt 1: Exact facingMode + 1080p
       constraintAttempts.push({
         video: {
           facingMode: { exact: targetFacing },
@@ -254,7 +223,6 @@ export default function NaCamApp() {
         audio: audioConstraints,
       });
 
-      // Attempt 2: Ideal facingMode + 1080p
       constraintAttempts.push({
         video: {
           facingMode: { ideal: targetFacing },
@@ -264,7 +232,6 @@ export default function NaCamApp() {
         audio: audioConstraints,
       });
 
-      // Attempt 3: Basic video fallback
       constraintAttempts.push({
         video: { facingMode: targetFacing },
         audio: audioConstraints,
@@ -275,9 +242,7 @@ export default function NaCamApp() {
         try {
           acquiredStream = await navigator.mediaDevices.getUserMedia(constraints);
           if (acquiredStream) break;
-        } catch {
-          // Try next fallback constraint
-        }
+        } catch {}
       }
 
       if (!acquiredStream) {
@@ -288,7 +253,6 @@ export default function NaCamApp() {
 
       streamRef.current = acquiredStream;
 
-      // Refresh device list after permission is granted so labels & deviceIds are visible
       try {
         const allDevices = await navigator.mediaDevices.enumerateDevices();
         const cams = allDevices.filter((d) => d.kind === "videoinput");
@@ -316,7 +280,6 @@ export default function NaCamApp() {
         setZoom(1);
       }
 
-      // Force continuous autofocus & continuous exposure if supported
       try {
         const advanced: any[] = [];
         if (caps.focusMode?.includes("continuous")) advanced.push({ focusMode: "continuous" });
@@ -346,13 +309,11 @@ export default function NaCamApp() {
     };
   }, [facingMode, startCamera]);
 
-  // Dedicated Flip Camera handler (cycles physical lenses if facingMode fails)
   const handleFlipCamera = async () => {
     if (isSwitchingCam || isRecording) return;
 
     const nextFacing = facingMode === "environment" ? "user" : "environment";
 
-    // If browser exposes multiple cameras, find one matching the opposite facing label or cycle index
     if (videoDevices.length > 1) {
       const targetKeyword = nextFacing === "user" ? "front" : "back";
       const matchedCam = videoDevices.find((d) =>
@@ -364,7 +325,6 @@ export default function NaCamApp() {
         return;
       }
 
-      // Otherwise cycle to the next physical camera deviceId
       const nextIdx = (activeDeviceIndex + 1) % videoDevices.length;
       setActiveDeviceIndex(nextIdx);
       setFacingMode(nextFacing);
@@ -375,7 +335,6 @@ export default function NaCamApp() {
     setFacingMode(nextFacing);
   };
 
-  // Tap-to-Focus trigger on viewfinder
   const handleTapFocus = async () => {
     const track = streamRef.current?.getVideoTracks()[0];
     if (!track) return;
@@ -396,7 +355,6 @@ export default function NaCamApp() {
     } catch {}
   };
 
-  // Toggle Flashlight / Torch
   const handleToggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks()[0];
     if (!track) return;
@@ -409,7 +367,6 @@ export default function NaCamApp() {
     }
   };
 
-  // Zoom Change
   const handleZoomChange = async (val: number) => {
     setZoom(val);
     const track = streamRef.current?.getVideoTracks()[0];
@@ -420,7 +377,6 @@ export default function NaCamApp() {
     }
   };
 
-  // Initialize WebGL Shader
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -473,7 +429,6 @@ export default function NaCamApp() {
     textureRef.current = texture;
   }, []);
 
-  // Render Loop
   useEffect(() => {
     const render = () => {
       const video = videoRef.current;
@@ -526,7 +481,6 @@ export default function NaCamApp() {
     };
   }, [activeFilter, showStudio, draft, zoom, hwZoomRange, facingMode]);
 
-  // Save Blob to Selected Folder or Browser Download
   const saveMediaFile = async (blob: Blob, filename: string) => {
     if (dirHandle) {
       try {
@@ -554,7 +508,6 @@ export default function NaCamApp() {
     showToast(`Saved: ${filename}`);
   };
 
-  // Choose Storage Folder (Internal / SD Card)
   const handleChooseStorage = async () => {
     if (typeof (window as any).showDirectoryPicker === "function") {
       try {
@@ -568,7 +521,6 @@ export default function NaCamApp() {
     }
   };
 
-  // Capture High-Res Photo (98% JPEG quality)
   const handleTakePhoto = () => {
     if (!canvasRef.current) return;
     setFlashEffect(true);
@@ -585,7 +537,6 @@ export default function NaCamApp() {
     );
   };
 
-  // Record 10 Mbps High-Bitrate Video
   const handleStartRecording = () => {
     if (!canvasRef.current || !streamRef.current) return;
     chunksRef.current = [];
@@ -625,7 +576,6 @@ export default function NaCamApp() {
     setIsRecording(false);
   };
 
-  // Save Custom Filter
   const handleSaveCustomFilter = () => {
     const cleanName = customName.trim() || `Custom ${filters.length - DEFAULT_FILTERS.length + 1}`;
     const newFilter: FilterPreset = {
@@ -664,8 +614,8 @@ export default function NaCamApp() {
     <main className="relative flex flex-col justify-between min-h-screen bg-black text-white select-none overflow-hidden">
       <video ref={videoRef} autoPlay playsInline muted className="hidden" />
 
-      {/* Top Controls */}
-      <header className="z-20 flex items-center justify-between px-3 pt-3 pb-2 bg-gradient-to-b from-black/85 to-transparent">
+      {/* Top Controls (Always visible above viewfinder) */}
+      <header className="relative z-30 flex items-center justify-between px-3 pt-3 pb-2 bg-black border-b border-zinc-900">
         <div className="flex items-center gap-1.5">
           <button
             onClick={() => setNoiseCancel(!noiseCancel)}
@@ -695,7 +645,7 @@ export default function NaCamApp() {
         ) : (
           <button
             onClick={handleChooseStorage}
-            className="px-2.5 py-1.5 rounded-full bg-zinc-800/90 border border-zinc-700 text-xs text-zinc-200 max-w-[135px] truncate"
+            className="px-2.5 py-1.5 rounded-full bg-zinc-800 border border-zinc-700 text-xs text-zinc-200 max-w-[130px] truncate"
           >
             Save: {folderLabel}
           </button>
@@ -720,20 +670,20 @@ export default function NaCamApp() {
             showStudio ? "bg-blue-600 text-white" : "bg-zinc-800 text-zinc-200"
           }`}
         >
-          {showStudio ? "Close Studio" : "+ Filter Studio"}
+          {showStudio ? "Close" : "+ Studio"}
         </button>
       </header>
 
-      {/* Live WebGL Viewfinder (Tap to Refocus) */}
+      {/* Live WebGL Viewfinder */}
       <div
         onClick={handleTapFocus}
-        className="relative flex-1 flex items-center justify-center overflow-hidden mx-2 rounded-2xl bg-zinc-950"
+        className="relative flex-1 flex items-center justify-center overflow-hidden mx-2 my-1 rounded-2xl bg-zinc-950"
       >
         <canvas ref={canvasRef} className="w-full h-full object-cover" />
         {flashEffect && <div className="absolute inset-0 bg-white/85 pointer-events-none" />}
 
         {camResolution && (
-          <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/60 text-[10px] text-zinc-300 font-mono">
+          <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/65 text-[10px] text-zinc-200 font-mono">
             {facingMode === "user" ? "FRONT" : "BACK"} • {camResolution}
           </div>
         )}
@@ -764,7 +714,7 @@ export default function NaCamApp() {
 
       {/* Custom Filter Creator Studio Panel */}
       {showStudio && (
-        <section className="z-30 mx-2 mt-2 p-3 rounded-2xl bg-zinc-900/95 border border-zinc-800 text-xs space-y-2">
+        <section className="z-30 mx-2 mt-1 p-3 rounded-2xl bg-zinc-900 border border-zinc-800 text-xs space-y-2">
           <div className="flex items-center justify-between">
             <span className="font-bold text-sm text-white">Filter Creator Studio</span>
             {activeFilter.isCustom && (
@@ -834,8 +784,8 @@ export default function NaCamApp() {
               <span className="text-zinc-400">Warmth ({Math.round(draft.warmth * 100)})</span>
               <input
                 type="range"
-                min="-0.25"
-                max="0.25"
+                min="-0.20"
+                max="0.20"
                 step="0.01"
                 value={draft.warmth}
                 onChange={(e) => setDraft({ ...draft, warmth: parseFloat(e.target.value) })}
@@ -876,7 +826,7 @@ export default function NaCamApp() {
       )}
 
       {/* Horizontal Filter Bar */}
-      <div className="z-20 flex gap-2 overflow-x-auto px-3 pt-2.5 pb-1 no-scrollbar">
+      <div className="z-20 flex gap-2 overflow-x-auto px-3 pt-2 pb-1 no-scrollbar">
         {filters.map((f) => {
           const selected = f.id === activeFilterId && !showStudio;
           return (
@@ -899,7 +849,7 @@ export default function NaCamApp() {
       </div>
 
       {/* Bottom Shutter Controls */}
-      <footer className="z-20 flex items-center justify-around px-4 py-4 bg-black">
+      <footer className="z-20 flex items-center justify-around px-4 py-3 bg-black">
         <button
           type="button"
           disabled={isSwitchingCam || isRecording}
@@ -909,7 +859,6 @@ export default function NaCamApp() {
           {isSwitchingCam ? "Switching..." : "Flip Cam"}
         </button>
 
-        {/* Photo Shutter */}
         <button
           type="button"
           onClick={handleTakePhoto}
@@ -919,7 +868,6 @@ export default function NaCamApp() {
           <span className="text-[10px] font-bold text-black">PHOTO</span>
         </button>
 
-        {/* Video Record / Stop */}
         {!isRecording ? (
           <button
             type="button"
